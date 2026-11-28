@@ -6,6 +6,7 @@ import logging
 import os
 import secrets
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from flask import Flask, abort, g, redirect, render_template_string, request, session, url_for
@@ -146,7 +147,7 @@ def close_db(_exc):
 def init_db():
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     Path(FACTURAS_DIR).mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
         existe = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='usuarios'"
         ).fetchone()
