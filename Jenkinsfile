@@ -3,6 +3,7 @@ pipeline {
 
     options {
         disableConcurrentBuilds()
+        skipDefaultCheckout(true)
     }
 
     environment {
@@ -28,6 +29,8 @@ pipeline {
         stage('Bandit') {
             steps {
                 sh '''
+                    codigo=0
+
                     docker run --rm \
                         --user "$(id -u):$(id -g)" \
                         -e HOME=/tmp \
@@ -36,37 +39,30 @@ pipeline {
                         python:3.11-slim \
                         sh -c '
                             set -eu
-
                             python -m venv /tmp/tools
                             /tmp/tools/bin/pip install -q bandit
-
-                            codigo=0
-
                             /tmp/tools/bin/bandit \
                                 -r app.py \
                                 -f json \
-                                -o reports/bandit-antes.json || codigo=$?
+                                -o reports/bandit-antes.json
+                        ' || codigo=$?
 
-                            case "$codigo" in
-                                0|1) ;;
-                                *) exit "$codigo" ;;
-                            esac
+                    case "$codigo" in
+                        0|1) ;;
+                        *) exit "$codigo" ;;
+                    esac
 
-                            python -c "
+                    docker run --rm \
+                        -v "$WORKSPACE/reports:/reports:ro" \
+                        python:3.11-slim \
+                        python -c '
 import json
-import sys
-
-with open(sys.argv[1]) as archivo:
+with open("/reports/bandit-antes.json") as archivo:
     reporte = json.load(archivo)
-
-assert isinstance(reporte.get(\\"results\\"), list)
-assert not reporte.get(\\"errors\\")
-
-print(\\"Hallazgos Bandit:\\", len(reporte[\\"results\\"]))
-" reports/bandit-antes.json
-
-                            echo "Bandit finalizado con codigo $codigo"
-                        '
+assert isinstance(reporte.get("results"), list)
+assert not reporte.get("errors")
+print("Hallazgos Bandit:", len(reporte["results"]))
+'
                 '''
             }
         }
@@ -74,6 +70,8 @@ print(\\"Hallazgos Bandit:\\", len(reporte[\\"results\\"]))
         stage('Dependencias') {
             steps {
                 sh '''
+                    codigo=0
+
                     docker run --rm \
                         --user "$(id -u):$(id -g)" \
                         -e HOME=/tmp \
@@ -82,53 +80,39 @@ print(\\"Hallazgos Bandit:\\", len(reporte[\\"results\\"]))
                         python:3.11-slim \
                         sh -c '
                             set -eu
-
                             python -m venv /tmp/tools
                             /tmp/tools/bin/pip install -q pip-audit
-
-                            codigo=0
-
                             /tmp/tools/bin/pip-audit \
                                 -r requirements.txt \
                                 -f json \
-                                -o reports/pip-audit-antes.json || codigo=$?
+                                -o reports/pip-audit-antes.json
+                        ' || codigo=$?
 
-                            case "$codigo" in
-                                0|1) ;;
-                                *) exit "$codigo" ;;
-                            esac
+                    case "$codigo" in
+                        0|1) ;;
+                        *) exit "$codigo" ;;
+                    esac
 
-                            python -c "
+                    docker run --rm \
+                        -v "$WORKSPACE/reports:/reports:ro" \
+                        python:3.11-slim \
+                        python -c '
 import json
-import sys
-
-with open(sys.argv[1]) as archivo:
+with open("/reports/pip-audit-antes.json") as archivo:
     reporte = json.load(archivo)
-
-dependencias = reporte.get(\\"dependencies\\")
-
-assert isinstance(dependencias, list)
-assert dependencias
-assert all(isinstance(d.get(\\"vulns\\"), list) for d in dependencias)
-
-total = sum(len(d[\\"vulns\\"]) for d in dependencias)
-
-print(\\"Dependencias analizadas:\\", len(dependencias))
-print(\\"Hallazgos pip-audit:\\", total)
-" reports/pip-audit-antes.json
-
-                            echo "pip-audit finalizado con codigo $codigo"
-                        '
+dependencias = reporte.get("dependencies")
+assert isinstance(dependencias, list) and dependencias
+assert all(isinstance(d.get("vulns"), list) for d in dependencias)
+print("Dependencias analizadas:", len(dependencias))
+print("Hallazgos pip-audit:", sum(len(d["vulns"]) for d in dependencias))
+'
                 '''
             }
         }
 
         stage('Build') {
             steps {
-                sh '''
-                    docker build \
-                        -t "$IMAGE:$BUILD_NUMBER" .
-                '''
+                sh 'docker build -t "$IMAGE:$BUILD_NUMBER" .'
             }
         }
 
@@ -180,11 +164,12 @@ print(\\"Hallazgos pip-audit:\\", total)
         stage('OWASP ZAP') {
             steps {
                 sh '''
+                    chmod g+w "$WORKSPACE/reports"
+
                     codigo=0
 
                     docker run --rm \
-                        --user "$(id -u):$(id -g)" \
-                        -e HOME=/tmp \
+                        --group-add "$(id -g)" \
                         --network "container:$CONTAINER" \
                         -v "$WORKSPACE/reports:/zap/wrk:rw" \
                         ghcr.io/zaproxy/zaproxy:stable \
@@ -202,26 +187,18 @@ print(\\"Hallazgos pip-audit:\\", total)
                     test -s reports/zap-antes.json
 
                     docker run --rm \
-                        --user "$(id -u):$(id -g)" \
                         -v "$WORKSPACE/reports:/reports:ro" \
                         python:3.11-slim \
                         python -c '
 import json
-import sys
-
-with open(sys.argv[1]) as archivo:
+with open("/reports/zap-antes.json") as archivo:
     reporte = json.load(archivo)
-
 sitios = reporte.get("site")
-
 assert isinstance(sitios, list) and sitios
 assert all(isinstance(s.get("alerts"), list) for s in sitios)
-
-total = sum(len(s["alerts"]) for s in sitios)
-
 print("Sitios analizados por ZAP:", len(sitios))
-print("Alertas ZAP:", total)
-' /reports/zap-antes.json
+print("Alertas ZAP:", sum(len(s["alerts"]) for s in sitios))
+'
 
                     echo "OWASP ZAP finalizado con codigo $codigo"
                 '''
