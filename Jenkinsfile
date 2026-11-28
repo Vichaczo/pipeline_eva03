@@ -18,10 +18,10 @@ pipeline {
 
                 sh '''
                     mkdir -p reports
-                    rm -f reports/bandit-antes.json
-                    rm -f reports/pip-audit-antes.json
-                    rm -f reports/zap-antes.html
-                    rm -f reports/zap-antes.json
+                    rm -f reports/bandit-despues.json
+                    rm -f reports/pip-audit-despues.json
+                    rm -f reports/zap-despues.html
+                    rm -f reports/zap-despues.json
                 '''
             }
         }
@@ -38,13 +38,13 @@ pipeline {
                         -w /work \
                         python:3.11-slim \
                         sh -c '
-                            set -eu
-                            python -m venv /tmp/tools
-                            /tmp/tools/bin/pip install -q bandit
+                            python -m venv /tmp/tools || exit 3
+                            /tmp/tools/bin/pip install -q bandit || exit 3
+
                             /tmp/tools/bin/bandit \
                                 -r app.py \
                                 -f json \
-                                -o reports/bandit-antes.json
+                                -o reports/bandit-despues.json
                         ' || codigo=$?
 
                     case "$codigo" in
@@ -57,8 +57,10 @@ pipeline {
                         python:3.11-slim \
                         python -c '
 import json
-with open("/reports/bandit-antes.json") as archivo:
+
+with open("/reports/bandit-despues.json") as archivo:
     reporte = json.load(archivo)
+
 assert isinstance(reporte.get("results"), list)
 assert not reporte.get("errors")
 print("Hallazgos Bandit:", len(reporte["results"]))
@@ -79,13 +81,13 @@ print("Hallazgos Bandit:", len(reporte["results"]))
                         -w /work \
                         python:3.11-slim \
                         sh -c '
-                            set -eu
-                            python -m venv /tmp/tools
-                            /tmp/tools/bin/pip install -q pip-audit
+                            python -m venv /tmp/tools || exit 3
+                            /tmp/tools/bin/pip install -q pip-audit || exit 3
+
                             /tmp/tools/bin/pip-audit \
                                 -r requirements.txt \
                                 -f json \
-                                -o reports/pip-audit-antes.json
+                                -o reports/pip-audit-despues.json
                         ' || codigo=$?
 
                     case "$codigo" in
@@ -98,11 +100,14 @@ print("Hallazgos Bandit:", len(reporte["results"]))
                         python:3.11-slim \
                         python -c '
 import json
-with open("/reports/pip-audit-antes.json") as archivo:
+
+with open("/reports/pip-audit-despues.json") as archivo:
     reporte = json.load(archivo)
+
 dependencias = reporte.get("dependencies")
 assert isinstance(dependencias, list) and dependencias
 assert all(isinstance(d.get("vulns"), list) for d in dependencias)
+
 print("Dependencias analizadas:", len(dependencias))
 print("Hallazgos pip-audit:", sum(len(d["vulns"]) for d in dependencias))
 '
@@ -129,17 +134,30 @@ print("Hallazgos pip-audit:", sum(len(d["vulns"]) for d in dependencias))
 
         stage('Deploy') {
             steps {
-                sh '''
-                    if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
-                        docker rm -f "$CONTAINER"
-                    fi
+                withCredentials([
+                    string(credentialsId: 'tiendasegura-secret-key', variable: 'SECRET_KEY'),
+                    string(credentialsId: 'tiendasegura-admin-pass', variable: 'ADMIN_PASS'),
+                    string(credentialsId: 'tiendasegura-jperez-pass', variable: 'JPEREZ_PASS'),
+                    string(credentialsId: 'tiendasegura-mgonzalez-pass', variable: 'MGONZALEZ_PASS')
+                ]) {
+                    sh '''
+                        set +x
 
-                    docker run -d \
-                        --name "$CONTAINER" \
-                        -p 127.0.0.1:5000:5000 \
-                        -e DEBUG_METRICS=1 \
-                        "$IMAGE:$BUILD_NUMBER"
-                '''
+                        if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
+                            docker rm -f "$CONTAINER"
+                        fi
+
+                        docker run -d \
+                            --name "$CONTAINER" \
+                            -p 127.0.0.1:5000:5000 \
+                            -e SECRET_KEY \
+                            -e ADMIN_PASS \
+                            -e JPEREZ_PASS \
+                            -e MGONZALEZ_PASS \
+                            -e DEBUG_METRICS=1 \
+                            "$IMAGE:$BUILD_NUMBER"
+                    '''
+                }
             }
         }
 
@@ -175,27 +193,30 @@ print("Hallazgos pip-audit:", sum(len(d["vulns"]) for d in dependencias))
                         ghcr.io/zaproxy/zaproxy:stable \
                         zap-baseline.py \
                         -t http://127.0.0.1:5000 \
-                        -r zap-antes.html \
-                        -J zap-antes.json || codigo=$?
+                        -r zap-despues.html \
+                        -J zap-despues.json || codigo=$?
 
                     case "$codigo" in
                         0|1|2) ;;
                         *) exit "$codigo" ;;
                     esac
 
-                    test -s reports/zap-antes.html
-                    test -s reports/zap-antes.json
+                    test -s reports/zap-despues.html
+                    test -s reports/zap-despues.json
 
                     docker run --rm \
                         -v "$WORKSPACE/reports:/reports:ro" \
                         python:3.11-slim \
                         python -c '
 import json
-with open("/reports/zap-antes.json") as archivo:
+
+with open("/reports/zap-despues.json") as archivo:
     reporte = json.load(archivo)
+
 sitios = reporte.get("site")
 assert isinstance(sitios, list) and sitios
 assert all(isinstance(s.get("alerts"), list) for s in sitios)
+
 print("Sitios analizados por ZAP:", len(sitios))
 print("Alertas ZAP:", sum(len(s["alerts"]) for s in sitios))
 '
@@ -209,7 +230,7 @@ print("Alertas ZAP:", sum(len(s["alerts"]) for s in sitios))
     post {
         always {
             archiveArtifacts(
-                artifacts: 'reports/bandit-antes.json,reports/pip-audit-antes.json,reports/zap-antes.html,reports/zap-antes.json',
+                artifacts: 'reports/bandit-despues.json,reports/pip-audit-despues.json,reports/zap-despues.html,reports/zap-despues.json',
                 allowEmptyArchive: true,
                 fingerprint: true
             )
