@@ -1,5 +1,3 @@
-app.py
-
 """
 TiendaSegura - Aplicación web INTENCIONALMENTE VULNERABLE
 OCY1102 Ciberseguridad en Desarrollo - Evaluación Parcial 3 - Duoc UC
