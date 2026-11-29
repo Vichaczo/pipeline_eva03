@@ -1,0 +1,15 @@
+3version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      dependencias-python:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      seguridad-python:
+        applies-to: security-updates
+        patterns:
+          - "*"
